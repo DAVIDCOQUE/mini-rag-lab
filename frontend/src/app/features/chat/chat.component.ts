@@ -29,6 +29,9 @@ const COPIED_FEEDBACK_MS = 1600;
 const IDLE_TIMEOUT_MS = 60_000;
 const IDLE_COUNTDOWN_S = 10;
 
+// Tras una despedida, lo que se deja leer la respuesta antes de borrar la conversacion.
+const FAREWELL_CLEAR_MS = 5_000;
+
 @Component({
   selector: 'app-chat',
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -50,6 +53,7 @@ export class ChatComponent {
   readonly loading = this.chat.loading;
   readonly hasMessages = this.chat.hasMessages;
   readonly error = this.chat.error;
+  readonly ended = this.chat.ended;
   readonly canRetry = this.chat.canRetry;
 
   draft = '';
@@ -64,6 +68,7 @@ export class ChatComponent {
   private copiedTimer: ReturnType<typeof setTimeout> | null = null;
   private idleTimer: ReturnType<typeof setTimeout> | null = null;
   private countdownTimer: ReturnType<typeof setInterval> | null = null;
+  private farewellTimer: ReturnType<typeof setTimeout> | null = null;
 
   readonly copy = computed(() => {
     const locale = this.ui.locale();
@@ -181,8 +186,16 @@ export class ChatComponent {
       else this.armIdle();
     });
 
+    // "Adios" o "terminar conversacion": se borra sola, como con el boton, para que el
+    // siguiente estudiante no vea la anterior. Escribir otra pregunta antes la mantiene.
+    effect(() => {
+      if (this.farewellTimer) clearTimeout(this.farewellTimer);
+      this.farewellTimer = this.ended() ? setTimeout(() => this.clear(), FAREWELL_CLEAR_MS) : null;
+    });
+
     this.destroyRef.onDestroy(() => {
       if (this.copiedTimer) clearTimeout(this.copiedTimer);
+      if (this.farewellTimer) clearTimeout(this.farewellTimer);
       this.clearIdle();
     });
   }

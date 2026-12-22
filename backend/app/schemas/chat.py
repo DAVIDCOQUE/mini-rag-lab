@@ -43,3 +43,6 @@ class ChatResponse(BaseModel):
     answer: str
     sources: list[ChatSource]
     downloads: list[ChatDownload] = Field(default_factory=list)
+    # El estudiante se despidio: el cliente muestra la respuesta y borra la conversacion,
+    # para que el siguiente no vea la anterior.
+    end_conversation: bool = False

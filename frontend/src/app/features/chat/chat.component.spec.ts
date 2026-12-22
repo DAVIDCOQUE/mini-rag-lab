@@ -11,8 +11,12 @@ class FakeChatService {
   readonly error = signal(null);
   readonly hasMessages = computed(() => this.messages().length > 0);
   readonly canRetry = signal(false);
+  readonly ended = signal(false);
 
-  clearConversation = jasmine.createSpy('clearConversation').and.callFake(() => this.messages.set([]));
+  clearConversation = jasmine.createSpy('clearConversation').and.callFake(() => {
+    this.messages.set([]);
+    this.ended.set(false);
+  });
   sendMessage = jasmine.createSpy('sendMessage');
   stop = jasmine.createSpy('stop');
   retry = jasmine.createSpy('retry');
@@ -97,6 +101,31 @@ describe('ChatComponent · inactividad del quiosco', () => {
     fixture.detectChanges();
     tick(60_000);
     expect(component.idleCountdown()).toBe(10);
+
+    component.clear();
+  }));
+
+  it('tras una despedida muestra la respuesta 5 s y borra la conversacion', fakeAsync(() => {
+    startWith([MESSAGE]);
+    chat.ended.set(true);
+    fixture.detectChanges();
+
+    tick(4_000);
+    expect(chat.clearConversation).not.toHaveBeenCalled();
+    tick(1_000);
+    expect(chat.clearConversation).toHaveBeenCalled();
+  }));
+
+  it('escribir otra pregunta antes de que se borre la mantiene', fakeAsync(() => {
+    startWith([MESSAGE]);
+    chat.ended.set(true);
+    fixture.detectChanges();
+
+    tick(2_000);
+    chat.ended.set(false);
+    fixture.detectChanges();
+    tick(10_000);
+    expect(chat.clearConversation).not.toHaveBeenCalled();
 
     component.clear();
   }));

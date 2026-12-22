@@ -2,6 +2,7 @@ import logging
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass, field
+from datetime import date
 
 from qdrant_client.models import ScoredPoint
 from sqlalchemy.orm import Session
@@ -9,8 +10,8 @@ from sqlalchemy.orm import Session
 from app.core.config import settings
 from app.models.assistant_profile import AssistantProfile
 from app.models.document import Document
-from app.rag import llm_router
-from app.rag.form_matcher import FormMatcher, display_name, offered_in
+from app.rag import calendar_clarifier, calendar_days, llm_router
+from app.rag.form_matcher import FormMatcher, catalog_line, display_name, offered_in
 from app.rag.llm_service import LLMError, chat
 from app.rag.prompt_builder import (
     GENERAL_NOTICE,
@@ -21,6 +22,9 @@ from app.rag.prompt_builder import (
     OFF_TOPIC_MESSAGE,
     SMALLTALK_PROMPT,
     asks_about_creator,
+    asks_about_forms,
+    asks_form_catalog,
+    form_catalog,
     asks_assistant_name,
     asks_for_form,
     asks_procedure,
@@ -31,7 +35,9 @@ from app.rag.prompt_builder import (
     build_context_message,
     build_messages,
     greeting,
+    greeting_asking_name,
     help_sentence,
+    is_bare_greeting,
     identity_instructions,
     estimate_tokens,
     form_delivery,
@@ -40,7 +46,9 @@ from app.rag.prompt_builder import (
     name_message,
     fit_history,
     institutional_instructions,
+    variant_smalltalk_instructions,
     with_turn_instruction,
+    without_unprompted_courtesy,
 )
 from app.rag.query_router import QueryRouter, Route, RouteDecision, expand_follow_up
 from app.rag.retriever import Retriever
@@ -130,6 +138,16 @@ def _keep_institutional_terms(decision: RouteDecision, question: str) -> RouteDe
         decision.route = Route.INSTITUTIONAL
         decision.is_concept = True
         decision.reason = f"{decision.reason or ''} [termino del reglamento: se busca en los documentos]".strip()
+    elif decision.route is not Route.INSTITUTIONAL and calendar_clarifier.mentions_calendar(question):
+        # "¿Que significa 2027B?" iba a general y el modelo inventaba un "codigo de materia".
+        decision.route = Route.INSTITUTIONAL
+        decision.is_concept = False
+        decision.reason = f"{decision.reason or ''} [calendario academico]".strip()
+    elif decision.route in (Route.GENERAL, Route.OFF_TOPIC) and asks_about_forms(question):
+        # No es un concepto: sin documentos que lo cubran no se explica de memoria.
+        decision.route = Route.INSTITUTIONAL
+        decision.is_concept = False
+        decision.reason = f"{decision.reason or ''} [formatos de la universidad]".strip()
     return decision
 
 
@@ -163,6 +181,52 @@ def answer_question(
     # Una lectura por mensaje: lo que el administrador cambie se aplica al siguiente.
     profile = profile_service.current(db)
 
+    # "¿Que formatos hay?" se lista con los formatos guardados: con lo que dice la guia, el
+    # modelo repetia unos, omitia otros y anadia un QR que nadie habia pedido.
+    if asks_form_catalog(question):
+        lines = sorted(catalog_line(form) for form in document_repository.list_forms(db))
+        if lines:
+            return RagOutcome(
+                answer=_with_greeting(form_catalog(lines), history, profile),
+                route=Route.INSTITUTIONAL,
+                router="forms",
+            )
+
+    # Una fecha del calendario sin periodo o sin modalidad se aclara antes de responder: el
+    # modelo elegia un periodo cualquiera y lo daba como la respuesta. En /search no: sin
+    # conversacion, la aclaracion no tendria respuesta.
+    # "¿El 20 de julio hay clase?" se responde comparando las fechas del calendario en codigo:
+    # el modelo contestaba con una razon inventada y omitia lo que pasaba ese dia.
+    if history is not None and calendar_days.asks_about_day(question):
+        day_answer = calendar_days.answer(question, retriever.qdrant_service.all_contents(), date.today())
+        if day_answer:
+            return RagOutcome(
+                answer=_with_greeting(day_answer, history, profile),
+                route=Route.INSTITUTIONAL,
+                router="calendar-day",
+                generation_skipped=True,
+            )
+
+    calendar = calendar_clarifier.resolve(question, history) if history is not None else None
+    if calendar is not None and (calendar.clarification or calendar.fixed_answer):
+        return RagOutcome(
+            answer=_with_greeting(calendar.clarification or calendar.fixed_answer, history, profile),
+            route=Route.INSTITUTIONAL,
+            router="calendar",
+            generation_skipped=True,
+        )
+    if calendar is not None:
+        # Completa: se busca y se responde con la pregunta y el periodo exacto ("2027A").
+        decision = RouteDecision(
+            route=Route.INSTITUTIONAL,
+            search_query=calendar.question,
+            router="calendar",
+            reason="pregunta del calendario con su periodo y modalidad",
+        )
+        return _institutional(
+            db, calendar.question, top_k, prompt_code, decision, None, history, profile, calendar=calendar
+        )
+
     if not settings.ROUTER_ENABLED:
         decision = RouteDecision(route=Route.INSTITUTIONAL, search_query=question, router="disabled")
         return _institutional(db, question, top_k, prompt_code, decision, None, history, profile)
@@ -192,16 +256,36 @@ def answer_question(
         answer = f"{greeting(profile)} ¿En qué te puedo ayudar?" if first_turn else name_message(profile)
         return RagOutcome(answer=answer, **trace)
 
-    system_prompt = SMALLTALK_PROMPT if decision.route is Route.SMALLTALK else GENERAL_PROMPT
+    # Un primer "hola" tiene respuesta fija: saludo y nombre del estudiante, sin modelo.
+    first_turn = history is not None and not history
+    if decision.route is Route.SMALLTALK and first_turn and is_bare_greeting(question, profile.assistant_name):
+        return RagOutcome(answer=greeting_asking_name(profile), **trace)
+
+    # Con una variante activa, la charla (presentaciones, agradecimientos) la responde la
+    # variante: es donde se escribe el trato al estudiante. Lo general no: una variante
+    # pensada para "solo con el contexto" negaria responder lo que no depende de la guia.
+    variant_body, variant_code = (
+        prompt_service.resolve_prompt(db, prompt_code) if decision.route is Route.SMALLTALK else (None, None)
+    )
     generation_started = time.perf_counter()
-    # El saludo lo pone el codigo: dejado al modelo, se presentaba sin su nombre.
-    answer = chat(_conversation(system_prompt, question, history, llm_greets=False, profile=profile))
+    if variant_body is not None:
+        system_prompt = variant_smalltalk_instructions(variant_body)
+    else:
+        system_prompt = SMALLTALK_PROMPT if decision.route is Route.SMALLTALK else GENERAL_PROMPT
+    # El saludo lo pone el codigo: dejado al modelo, se presentaba sin su nombre o
+    # saludaba sin responder.
+    answer = chat(
+        _conversation(
+            system_prompt, question, history, llm_greets=False, profile=profile, variant=variant_body is not None
+        )
+    )
     if decision.route is Route.GENERAL:
         # Aviso fijo: pedido en el prompt, el modelo lo omitia a veces.
         answer = f"{answer}\n\n{GENERAL_NOTICE}"
     answer = _with_greeting(answer, history, profile)
     return RagOutcome(
         answer=answer,
+        prompt_code=variant_code if variant_body is not None else None,
         generation_ms=round((time.perf_counter() - generation_started) * 1000, 1),
         **trace,
     )
@@ -216,6 +300,7 @@ def _institutional(
     routing_ms: float | None,
     history: Sequence[ChatTurn] | None,
     profile: AssistantProfile,
+    calendar: calendar_clarifier.CalendarRequest | None = None,
 ) -> RagOutcome:
     """Camino completo: recuperar contexto y responder con el a la vista.
 
@@ -231,9 +316,32 @@ def _institutional(
     system_prompt, resolved_code = prompt_service.resolve_prompt(db, prompt_code)
     trace = _trace(decision, routing_ms)
 
+    # Una pregunta del calendario ve solo las lineas de su periodo y su modalidad.
+    chunks = [point.payload["content"] for point in points]
+    if calendar is not None:
+        missing = calendar_clarifier.missing_period_answer(calendar, chunks, question)
+        chunks = [c for c in (calendar_clarifier.relevant_context(c, calendar, question) for c in chunks) if c]
+        if not calendar_clarifier.covers_activity(chunks, question):
+            chunks = []
+        undated = missing or calendar_clarifier.undated_answer(calendar, chunks, question)
+        if undated:
+            return RagOutcome(
+                answer=_with_greeting(undated, history, profile),
+                points=points,
+                prompt_code=resolved_code,
+                generation_skipped=True,
+                retrieval_ms=round(retrieval_ms, 1),
+                **trace,
+            )
+
     # Corte de calidad: sin contexto suficiente no se gasta una llamada al modelo ni se
     # le da pie a inventar sobre chunks irrelevantes.
-    if not points or points[0].score < settings.CHAT_MIN_SCORE or len(points) < settings.CHAT_MIN_RESULTS:
+    if (
+        not points
+        or not chunks
+        or points[0].score < settings.CHAT_MIN_SCORE
+        or len(points) < settings.CHAT_MIN_RESULTS
+    ):
         logger.info(
             "Contexto insuficiente para '%s' (chunks=%d, top_score=%s); no se llama al LLM.",
             decision.search_query[:60],
@@ -255,25 +363,27 @@ def _institutional(
             **trace,
         )
 
-    chunks = [point.payload["content"] for point in points]
     generation_started = time.perf_counter()
-    # Con el prompt estricto el modelo ignoraba la instruccion de saludar (0 de 10 primeros
-    # turnos): aqui el saludo lo pone el codigo y al modelo se le pide no saludar.
+    # El saludo del primer turno lo pone el codigo y al modelo se le pide no saludar: con el
+    # prompt del repositorio ignoraba la instruccion de saludar (0 de 10 primeros turnos), y
+    # con la regla de saludo de una variante saludaba sin responder la pregunta.
     messages = _conversation(
         institutional_instructions(system_prompt),
         build_context_message(question, chunks),
         history,
         llm_greets=False,
         profile=profile,
+        variant=system_prompt is not None,
     )
-    answer = chat(messages)
+    answer = without_unprompted_courtesy(chat(messages), question)
     forms = []
     # El modelo tambien puede concluir que el contexto no responde: mismo respaldo.
     if says_no_answer(answer):
         answer = _without_documents(decision, question, history, profile)
     else:
         forms = form_matcher.match(db, decision.search_query, vector, answer=answer, context="\n".join(chunks))
-    answer, delivered = _present_forms(_with_greeting(answer, history, profile), forms, question)
+    answer = _with_greeting(answer, history, profile)
+    answer, delivered = _present_forms(answer, forms, question)
     generation_ms = (time.perf_counter() - generation_started) * 1000
     logger.info(
         "Respuesta del modelo '%s' con el prompt '%s' en %.2fs",
@@ -353,11 +463,12 @@ def _conversation(
     history: Sequence[ChatTurn] | None,
     llm_greets: bool = True,
     profile: AssistantProfile | None = None,
+    variant: bool = False,
 ) -> list[Message]:
     """Mensajes para el LLM con todo el historial que quepa sin desbordar la ventana."""
     if profile is not None:
         system_prompt = f"{identity_instructions(profile)}\n\n{system_prompt}"
-    system = with_turn_instruction(system_prompt, history, llm_greets)
+    system = with_turn_instruction(system_prompt, history, llm_greets, variant)
     room = (
         settings.LLM_NUM_CTX
         - ANSWER_RESERVE_TOKENS

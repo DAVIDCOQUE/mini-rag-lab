@@ -27,6 +27,36 @@ def test_strip_repeated_lines_quita_el_encabezado_menos_la_primera_vez():
     assert "Contenido de la segunda." in resultado[1]
 
 
+def test_strip_repeated_lines_conserva_el_final_de_una_linea_partida():
+    # "de 2027." se repite en casi todas las paginas, pero en medio del texto: no es un pie.
+    paginas = [
+        f"Titulo {n}\nSeccion {n}\nPeriodo {n}\nInicio de clases: 1 de febrero\nde 2027.\nOtra.\nMas.\nCierre.\nPie {n}"
+        for n in range(4)
+    ]
+
+    resultado = Chunker._strip_repeated_lines(paginas)
+
+    assert all("de 2027." in pagina for pagina in resultado)
+
+
+def test_strip_repeated_lines_conserva_la_linea_partida_que_cae_en_el_borde():
+    # Asi termina la pagina 7 del calendario: el final de la frase queda como ultima linea.
+    paginas = [f"Titulo {n}\nUno {n}.\nDos {n}.\nTres {n}.\nCancelacion {n}: hasta el 25 de agosto de\n2027." for n in range(4)]
+
+    resultado = Chunker._strip_repeated_lines(paginas)
+
+    assert all(pagina.endswith("agosto de\n2027.") for pagina in resultado)
+
+
+def test_strip_repeated_lines_quita_el_pie_aunque_la_pagina_acabe_a_media_frase():
+    paginas = [f"Texto {n}.\nUno.\nDos.\nTres.\nla frase sigue en la otra pagina y\nUniversidad Ejemplo" for n in range(3)]
+
+    resultado = Chunker._strip_repeated_lines(paginas)
+
+    assert "Universidad Ejemplo" in resultado[0]
+    assert "Universidad Ejemplo" not in resultado[1]
+
+
 def test_strip_repeated_lines_no_toca_un_documento_de_una_sola_pagina():
     # Sin varias paginas no hay forma de saber que es encabezado y que es contenido.
     paginas = ["Linea repetida\nLinea repetida"]

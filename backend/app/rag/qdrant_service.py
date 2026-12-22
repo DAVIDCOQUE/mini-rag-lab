@@ -71,6 +71,19 @@ class QdrantService:
         )
         return response.points
 
+    def all_contents(self, page: int = 256) -> list[str]:
+        """El texto de todos los fragmentos de la coleccion, sin vectores."""
+        self.ensure_collection()
+        contents: list[str] = []
+        offset = None
+        while True:
+            records, offset = self.client.scroll(
+                self.collection, limit=page, offset=offset, with_payload=["content"], with_vectors=False
+            )
+            contents.extend(r.payload.get("content", "") for r in records if r.payload)
+            if offset is None:
+                return contents
+
     def list_by_document(self, document_id: uuid.UUID, limit: int = 1000) -> list:
         """Devuelve todos los puntos guardados de un documento (sin el vector)."""
         self.ensure_collection()

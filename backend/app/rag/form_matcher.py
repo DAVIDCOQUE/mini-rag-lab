@@ -158,6 +158,20 @@ def display_name(form: Document) -> str:
     return f"{form.form_code} ({title})" if form.form_code else title
 
 
+# "R-GA001_V12_FORMATO..." -> R-GA001. Sin \b al final: "_" cuenta como letra.
+_CODE_IN_NAME = re.compile(r"(?<![A-Z])([A-Z]{1,3})[-_ ]?([A-Z]{2})[-_ ]?(\d{3})(?!\d)")
+
+
+def catalog_line(form: Document) -> str:
+    """Linea del listado de formatos: codigo (del campo o del nombre del archivo) y descripcion."""
+    code = form.form_code
+    if not code:
+        found = _CODE_IN_NAME.search(Path(form.original_name).stem.upper())
+        code = f"{found.group(1)}-{found.group(2)}{found.group(3)}" if found else None
+    label = form.description or display_name(form)
+    return f"{code}: {label}" if code else label
+
+
 def offered_in(forms: Sequence[Document], text: str) -> list[Document]:
     """Formatos que se ofrecieron en un mensaje del asistente.
 

@@ -131,6 +131,35 @@ def test_sin_saludo_del_modelo_el_primer_turno_pide_no_saludar():
     assert sistema.endswith(prompt_builder.NO_GREETING_INSTRUCTION)
 
 
+def test_con_variante_el_primer_turno_tampoco_saluda_y_los_siguientes_no_se_presentan():
+    # El saludo del primer turno es del codigo aunque haya variante: con su propia regla
+    # de saludo, el modelo saludaba y no respondia la pregunta.
+    primero = prompt_builder.with_turn_instruction("sistema", [], llm_greets=False, variant=True)
+    siguiente = prompt_builder.with_turn_instruction("sistema", _turnos(("user", "hola")), variant=True)
+
+    assert primero.endswith(prompt_builder.NO_GREETING_INSTRUCTION)
+    assert siguiente.endswith(prompt_builder.VARIANT_FOLLOW_UP_INSTRUCTION)
+
+
+@pytest.mark.parametrize("mensaje", ["hola", "Hola Sara!", "buenas tardes", "Buenos días, ¿cómo estás?", "holaaa"])
+def test_reconoce_un_saludo_sin_nada_mas(mensaje):
+    assert prompt_builder.is_bare_greeting(mensaje, "Sara")
+
+
+@pytest.mark.parametrize(
+    "mensaje", ["hola, ¿cuándo inician las clases?", "hola soy Laura", "Sara ayúdame con el calendario", "gracias"]
+)
+def test_un_saludo_con_pregunta_o_presentacion_no_es_solo_saludo(mensaje):
+    assert not prompt_builder.is_bare_greeting(mensaje, "Sara")
+
+
+def test_la_charla_con_variante_sustituye_el_marcador_y_anade_sus_limites():
+    instrucciones = prompt_builder.variant_smalltalk_instructions("Saluda y di {no_answer} si no sabes.")
+
+    assert prompt_builder.NO_ANSWER_PLACEHOLDER not in instrucciones
+    assert instrucciones.endswith(prompt_builder.VARIANT_SMALLTALK_NOTE)
+
+
 @pytest.mark.parametrize(
     "mensaje",
     ["¿Quién te creó?", "quien te desarrollo", "¿Quiénes te programaron?", "¿Quién es tu creador?", "QUIÉN TE HIZO"],
@@ -206,3 +235,14 @@ def test_un_termino_del_reglamento_se_reconoce(question):
 @pytest.mark.parametrize("question", ["¿Qué es una tesis?", "¿Qué es un crédito académico?", "¿Cómo cito en APA?"])
 def test_un_tema_general_no_es_termino_del_reglamento(question):
     assert not prompt_builder.mentions_institutional_term(question)
+
+
+def test_quita_el_mucho_gusto_si_el_estudiante_no_se_presento():
+    from app.rag.prompt_builder import without_unprompted_courtesy
+
+    respuesta = "¡Mucho gusto! Para inscribirte en 2028, puedes hacerlo hasta el 27 de febrero de 2028."
+
+    assert without_unprompted_courtesy(respuesta, "quiero entrar en 2028, hasta cuando me inscribo") == (
+        "Para inscribirte en 2028, puedes hacerlo hasta el 27 de febrero de 2028."
+    )
+    assert without_unprompted_courtesy(respuesta, "hola, me llamo Andrés, hasta cuando me inscribo") == respuesta

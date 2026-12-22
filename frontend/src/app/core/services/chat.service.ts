@@ -16,6 +16,8 @@ interface ChatApiResponse {
   answer: string;
   sources: ChatSource[];
   downloads: ChatDownload[];
+  // El estudiante se despidio: la vista muestra la respuesta y borra la conversacion.
+  end_conversation?: boolean;
 }
 
 // El servicio expone la clase de fallo, no un texto: la traduccion es cosa de la
@@ -30,6 +32,7 @@ export class ChatService {
   private readonly _messages = signal<ChatMessage[]>([]);
   private readonly _loading = signal(false);
   private readonly _error = signal<ChatErrorKind | null>(null);
+  private readonly _ended = signal(false);
 
   // Peticion en vuelo: permite cancelarla desde la UI.
   private pending: Subscription | null = null;
@@ -41,6 +44,8 @@ export class ChatService {
   readonly messages = this._messages.asReadonly();
   readonly loading = this._loading.asReadonly();
   readonly error = this._error.asReadonly();
+  // La ultima respuesta cerro la conversacion (despedida o "terminar conversacion").
+  readonly ended = this._ended.asReadonly();
   readonly hasMessages = computed(() => this._messages().length > 0);
   readonly canRetry = computed(() => this._error() !== null && this.lastPrompt !== '');
 
@@ -48,6 +53,8 @@ export class ChatService {
     const text = content.trim();
     if (!text || this._loading()) return;
 
+    // Seguir escribiendo despues de despedirse cancela el cierre.
+    this._ended.set(false);
     this.append('user', text);
     this.lastPrompt = text;
     this.request(text);
@@ -72,6 +79,7 @@ export class ChatService {
     this.stop();
     this._messages.set([]);
     this._error.set(null);
+    this._ended.set(false);
     this.lastPrompt = '';
     this.conversationId = crypto.randomUUID();
   }
@@ -95,6 +103,7 @@ export class ChatService {
       .subscribe({
         next: (res) => {
           this.append('assistant', res.answer, res.downloads);
+          this._ended.set(res.end_conversation === true);
           this.settle();
         },
         error: () => {

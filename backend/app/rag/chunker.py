@@ -10,6 +10,11 @@ from app.core.config import settings
 # Al preferir '. ', '? ', '! ' los chunks terminan en frases completas.
 SEPARATORS = ["\n\n", ". ", "? ", "! ", "; ", ", ", " ", ""]
 
+# Lineas del borde de cada pagina donde se buscan encabezados y pies. Contadas en toda la
+# pagina, el final de una linea partida ("de 2027.") se repetia en 4 de 6 paginas del
+# calendario y se borraba como pie; en la guia se borraba el titulo "REQUISITOS".
+EDGE_LINES = 3
+
 
 class Chunker:
     """Divide el texto en chunks respetando frases (RecursiveCharacterTextSplitter)."""
@@ -42,29 +47,51 @@ class Chunker:
 
     @staticmethod
     def _strip_repeated_lines(pages: list[str]) -> list[str]:
-        """Quita headers/footers: lineas repetidas en la mayoria de paginas, conservando la 1a aparicion."""
+        """Quita headers/footers: lineas del borde repetidas en la mayoria de paginas, conservando la 1a aparicion."""
         if len(pages) < 2:
             return pages
+        edges = [Chunker._edge_positions(page) for page in pages]
         counts: Counter[str] = Counter()
-        for page in pages:
-            unique = {line.strip() for line in page.splitlines() if line.strip()}
-            counts.update(unique)
+        for page, positions in zip(pages, edges):
+            lines = page.splitlines()
+            counts.update({lines[i].strip() for i in positions})
         threshold = max(2, round(len(pages) * 0.5))
         boilerplate = {line for line, count in counts.items() if count >= threshold}
 
         seen: set[str] = set()
         result: list[str] = []
-        for page in pages:
+        for page, positions in zip(pages, edges):
             kept: list[str] = []
-            for line in page.splitlines():
+            for index, line in enumerate(page.splitlines()):
                 key = line.strip()
-                if key in boilerplate:
+                if index in positions and key in boilerplate:
                     if key in seen:  # duplicado -> se descarta
                         continue
                     seen.add(key)  # primera aparicion -> se conserva
                 kept.append(line)
             result.append("\n".join(kept))
         return result
+
+    @staticmethod
+    def _edge_positions(page: str) -> set[int]:
+        """Indices de las primeras y ultimas EDGE_LINES lineas con texto, salvo las que continuan la anterior.
+
+        Una linea partida cae a veces en el borde: "...hasta el 25 de agosto de" / "2027." al
+        final de la pagina. Con "2027." en el borde de 4 de 9 paginas, se borraba como pie.
+        """
+        lines = page.splitlines()
+        filled = [i for i, line in enumerate(lines) if line.strip()]
+        edges = filled[:EDGE_LINES] + filled[-EDGE_LINES:]
+        previous = {current: before for before, current in zip(filled, filled[1:])}
+        return {
+            i for i in edges if i not in previous or not Chunker._continues(lines[previous[i]], lines[i])
+        }
+
+    @staticmethod
+    def _continues(before: str, line: str) -> bool:
+        """Si la linea sigue la frase de la anterior: esta no la termina y aquella no empieza una nueva."""
+        unfinished = not re.search(r"[.:;!?)\]»\"]\s*$", before)
+        return unfinished and bool(re.match(r"\s*[a-záéíóúñü0-9(]", line))
 
     @staticmethod
     def _reflow(text: str) -> str:

@@ -59,6 +59,34 @@ versionado en git. Las variantes que se crean desde la UI viven en la tabla
   `NO_ANSWER_MESSAGE` no deja prompts guardados instruyendo la frase antigua.
 - `/chat` usa la variante activa; `/search` acepta `prompt_code` para probar otra en
   una consulta suelta sin tocar la que el sistema tiene en uso.
+- Con una variante activa, la variante responde el camino institucional **y la charla**
+  (presentaciones, agradecimientos); sin variante, la charla usa `SMALLTALK_PROMPT`.
+- El saludo del primer turno es siempre del código, con el perfil, y nunca del modelo:
+  un primer mensaje que solo saluda recibe el saludo y "¿Cómo te llamas?" sin llamar al
+  LLM; si trae pregunta, el saludo va delante de la respuesta. Las variantes no deben
+  escribir reglas de saludo: con ellas llama3.1:8b saludaba y no respondía la pregunta.
+- Una fecha del calendario sin periodo (primer/segundo semestre, intersemestral) o sin
+  modalidad (presencial/virtual) la aclara `rag/calendar_clarifier.py` con textos fijos
+  antes de llamar al modelo, y une la respuesta con la pregunta original. No pedirlo en
+  el prompt: el modelo no seguía los pasos y elegía un periodo cualquiera. El año sale de
+  la fecha de hoy ("primer semestre" en diciembre de 2026 → 2027A), salvo que el
+  estudiante lo diga: el calendario trae dos "primer semestre" (2027A y 2028A). En la
+  matrícula de un semestre también se aclara el tipo (ordinaria/extraordinaria, al
+  100%/parcial), cada pregunta una sola vez; lo que siga abierto ("todas", "no sé") se da
+  completo. La pregunta al modelo nombra los tipos elegidos: lo que el estudiante contesta
+  no está en la pregunta original, y sin nombrarlo el modelo daba otro tipo.
+- Resuelta la pregunta, el modelo solo ve las líneas del calendario de ese periodo y esa
+  modalidad (`relevant_context`): con todo a la vista tomaba la línea vecina. Lo que el
+  calendario deja sin fecha (parciales virtuales) se responde con la línea del documento,
+  y lo que no trae (vacaciones de fin de año, festivos) con un texto fijo: el modelo
+  inventaba fechas en los dos casos. Lo mismo un año que el calendario no tiene ("segundo
+  semestre de 2026"): con líneas de otro año, el modelo le cambiaba el año a una fecha.
+  Medicina sigue el calendario general salvo quinto y sexto año, que tienen el suyo.
+- Una pregunta por un día o un mes ("¿el 20 de julio hay clase?", "¿qué hay en febrero?")
+  la responde `rag/calendar_days.py` sin modelo: lee todas las líneas "Calendario …" de
+  Qdrant y compara los rangos con la fecha. El modelo daba un "no" con una razón inventada.
+  Depende del formato de esas líneas ("Calendario 2027A (…), pregrado presencial – Actividad:
+  fecha"): si se reindexa el calendario con otro formato, este camino deja de responder.
 
 `/search` con `generate: true` devuelve además la respuesta del LLM y `timings` con el
 coste de cada etapa por separado. La recuperación domina el gasto (el cross-encoder

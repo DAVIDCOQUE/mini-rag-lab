@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 from app.api.dependencies import guard_chat
 from app.database.session import get_db
 from app.rag.embedding_service import EmbeddingError
+from app.rag.farewell import ends_conversation
 from app.rag.llm_service import LLMError
 from app.models.document import Document
 from app.schemas.chat import ChatDownload, ChatRequest, ChatResponse, ChatSource
@@ -74,6 +75,7 @@ def chat(request: ChatRequest, http_request: Request, db: Session = Depends(get_
         answer=outcome.answer,
         sources=sources,
         downloads=_downloads(outcome.forms, str(http_request.base_url)),
+        end_conversation=ends_conversation(request.message),
     )
 
 
